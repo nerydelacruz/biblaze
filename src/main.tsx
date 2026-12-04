@@ -1,8 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ArrowLeft, ArrowRight, BookOpen, Check, GripVertical, Headphones, Home, RotateCcw, Sparkles, Target, Trophy, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, BookOpen, Check, GripVertical, Headphones, Brain, Home, RotateCcw, Sparkles, Swords, Target, Trophy, X } from 'lucide-react';
 import './styles.css';
 import Trainer from './Trainer';
+import Arena from './Arena';
+import Memoria from './Memoria';
 import { chapters } from './scripture';
 
 type ChoiceQuestion = { type: 'choice'; eyebrow: string; prompt: string; instruction: string; options: string[]; answer: number; reference: string; explanation: string };
@@ -28,7 +30,7 @@ const shuffled = <T,>(items: T[]) => {
 function App() {
   const [training, setTraining] = useState(false);
   const [selectedPassageId, setSelectedPassageId] = useState(chapters[0].id);
-  const [screen, setScreen] = useState<'home'|'practice'|'result'>('home');
+  const [screen, setScreen] = useState<'home'|'practice'|'result'|'arena'|'memoria'>(()=>new URLSearchParams(location.search).has('sala')?'arena':'home');
   const [questionIndex, setQuestionIndex] = useState(0);
   const [selected, setSelected] = useState<number|null>(null);
   const [order, setOrder] = useState<string[]>([]);
@@ -47,9 +49,9 @@ function App() {
 
   if(training) return <main><Trainer initialPassageId={selectedPassageId} onPassageChange={setSelectedPassageId} onHome={()=>setTraining(false)}/></main>;
   return <div className="app-shell">
-    <aside className="sidebar"><button className="brand" onClick={()=>setScreen('home')} aria-label="Ir al inicio"><span className="brand-mark"><BookOpen size={20}/></span><span>biblaze<span className="brand-dot">.</span></span></button><nav className="nav" aria-label="Navegación principal"><button className={screen==='home'?'active':''} onClick={()=>setScreen('home')}><Home size={19}/> Inicio</button><button onClick={startSession}><Target size={19}/> Practicar</button></nav><div className="sidebar-bottom"><div className="streak-card"><span className="streak-icon">✦</span><strong>Tu meta de hoy</strong><p>Completa una sesión corta y conoce cada versículo un poco mejor.</p><div className="mini-progress"><span style={{width:completed?'100%':'0%'}}/></div><small>{completed?'1 de 1 sesión':'0 de 1 sesión'}</small></div><p className="side-footer">HECHO CON <span>♥</span> Y FE</p></div></aside>
-    <main className={screen==='practice'?'main-content practice-main':'main-content'}><header className="topbar"><div className="breadcrumb">BIBLAZE <span>/</span> <strong>{screen==='practice'?'SESIÓN EN CURSO':screen==='result'?'RESULTADO':'INICIO'}</strong></div></header>
-      {screen==='home'&&<HomeScreen onStart={startSession} passageId={selectedPassageId} onSelectPassage={setSelectedPassageId}/>} {screen==='practice'&&<PracticeScreen question={question} index={questionIndex} selected={selected} order={order} checked={checked} correct={isCorrect} draggedIndex={draggedIndex} onSelect={setSelected} onCheck={checkAnswer} onContinue={continueSession} onExit={()=>setScreen('home')} onMove={movePiece} onDragStart={setDraggedIndex} onDragEnd={()=>setDraggedIndex(null)}/>} {screen==='result'&&<ResultScreen score={score} onRestart={startSession} onHome={()=>setScreen('home')}/>} </main>
+    <aside className="sidebar"><button className="brand" onClick={()=>setScreen('home')} aria-label="Ir al inicio"><span className="brand-mark"><BookOpen size={20}/></span><span>biblaze<span className="brand-dot">.</span></span></button><nav className="nav" aria-label="Navegación principal"><button className={screen==='home'?'active':''} onClick={()=>setScreen('home')}><Home size={19}/> Inicio</button><button onClick={startSession}><Target size={19}/> Practicar</button><button className={screen==='arena'?'active':''} onClick={()=>setScreen('arena')}><Swords size={19}/> Competir</button><button className={screen==='memoria'?'active':''} onClick={()=>setScreen('memoria')}><Brain size={19}/> Memoria</button></nav><div className="sidebar-bottom"><div className="streak-card"><span className="streak-icon">✦</span><strong>Tu meta de hoy</strong><p>Completa una sesión corta y conoce cada versículo un poco mejor.</p><div className="mini-progress"><span style={{width:completed?'100%':'0%'}}/></div><small>{completed?'1 de 1 sesión':'0 de 1 sesión'}</small></div><p className="side-footer">HECHO CON <span>♥</span> Y FE</p></div></aside>
+    <main className={screen==='practice'?'main-content practice-main':'main-content'}><header className="topbar"><div className="breadcrumb">BIBLAZE <span>/</span> <strong>{screen==='practice'?'SESIÓN EN CURSO':screen==='result'?'RESULTADO':screen==='arena'?'COMPETIR':screen==='memoria'?'MEMORIA':'INICIO'}</strong></div></header>
+      {screen==='home'&&<HomeScreen onStart={startSession} passageId={selectedPassageId} onSelectPassage={setSelectedPassageId}/>} {screen==='practice'&&<PracticeScreen question={question} index={questionIndex} selected={selected} order={order} checked={checked} correct={isCorrect} draggedIndex={draggedIndex} onSelect={setSelected} onCheck={checkAnswer} onContinue={continueSession} onExit={()=>setScreen('home')} onMove={movePiece} onDragStart={setDraggedIndex} onDragEnd={()=>setDraggedIndex(null)}/>} {screen==='arena'&&<Arena/>} {screen==='memoria'&&<Memoria/>} {screen==='result'&&<ResultScreen score={score} onRestart={startSession} onHome={()=>setScreen('home')}/>} </main>
   </div>
 }
 
