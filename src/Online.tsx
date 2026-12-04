@@ -161,9 +161,12 @@ function HostRoom({pin,name,setup,onExit}:{pin:string;name:string;setup:Setup;on
         }
         return {...r, players};
       }),
-      onStatus:setConnected,
+      // Al conectar (o reconectar tras un corte) reenvía el estado: lo enviado durante el corte se perdió
+      onStatus:ok=>{ setConnected(ok); if(ok) n.send('state',roomRef.current) },
     });
     net.current = n;
+    // Reenvío periódico: quien perdió un mensaje se pone al día en pocos segundos
+    const resync = window.setInterval(()=>n.send('state',roomRef.current),3000);
     const bye = () => n.send('state',{...roomRef.current,closed:true});
     window.addEventListener('beforeunload', bye);
     // El reloj de la sala: cierra la pregunta cuando todos respondieron o se acabó el tiempo
@@ -173,7 +176,7 @@ function HostRoom({pin,name,setup,onExit}:{pin:string;name:string;setup:Setup;on
       const pending = r.players.filter(p=>alive(r,p) && p.online && !p.answered).length;
       if(pending===0 || (Date.now()-qStart.current)/1000 > r.question!.limit+GRACE_S) closeQuestion();
     },250);
-    return ()=>{ window.removeEventListener('beforeunload', bye); clearInterval(tick); clearTimeout(introTimer.current); n.leave(); net.current=null };
+    return ()=>{ window.removeEventListener('beforeunload', bye); clearInterval(tick); clearInterval(resync); clearTimeout(introTimer.current); n.leave(); net.current=null };
   },[]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const canStart = room.players.length>=minPlayers(room.format) && (room.format!=='duelo' || room.players.length===2);
@@ -188,6 +191,7 @@ function PlayerRoom({pin,name,onExit,onRetry}:{pin:string;name:string;onExit:()=
   const [room,setRoom] = useState<Room|null>(null);
   const [hostHere,setHostHere] = useState(true);
   const [missing,setMissing] = useState(false);
+  const hostSeen = useRef(false);
   const net = useRef<ReturnType<typeof joinRoom>|null>(null);
   const last = useRef({sid:'',seq:-1});
 
@@ -200,17 +204,23 @@ function PlayerRoom({pin,name,onExit,onRetry}:{pin:string;name:string;onExit:()=
         last.current = {sid:r.sid, seq:r.seq};
         setRoom(r);
       },
-      onPresence:people=>setHostHere(people.some(p=>p.role==='host')),
+      onPresence:people=>{ const here=people.some(p=>p.role==='host'); if(here) hostSeen.current=true; setHostHere(here) },
       onStatus:ok=>{ if(ok) n.send('hello',{id:me}) },
     });
     net.current = n;
-    const t = window.setTimeout(()=>{ if(!last.current.sid) setMissing(true) },7000);
-    return ()=>{ clearTimeout(t); n.leave(); net.current=null };
+    // Pide el estado hasta recibirlo: un mensaje perdido ya no deja al jugador fuera
+    const ask = window.setInterval(()=>{ if(!last.current.sid) n.send('hello',{id:me}) },2000);
+    // Solo dice "no encontrada" si en 12 s nunca vio al anfitrión; aun así sigue intentando
+    const t = window.setTimeout(()=>{ if(!last.current.sid && !hostSeen.current) setMissing(true) },12000);
+    // Al volver a la app (pantalla bloqueada, otra pestaña) pide ponerse al día
+    const wake = () => { if(document.visibilityState==='visible') n.send('hello',{id:me}) };
+    document.addEventListener('visibilitychange', wake);
+    return ()=>{ clearTimeout(t); clearInterval(ask); document.removeEventListener('visibilitychange', wake); n.leave(); net.current=null };
   },[]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if(room?.closed) return <Notice icon={<X size={26}/>} title="El anfitrión cerró la sala" text="Gracias por jugar. Puedes entrar a otra sala con un PIN nuevo." onExit={onExit}/>;
   if(!room) return missing
-    ? <Notice icon={<WifiOff size={26}/>} title={`No encontramos la sala ${formatPin(pin)}`} text="Revisa el PIN o pide al anfitrión que confirme que la sala sigue abierta." onExit={onExit} onRetry={onRetry}/>
+    ? <Notice icon={<WifiOff size={26}/>} title={`No encontramos la sala ${formatPin(pin)}`} text="Revisa el PIN o pide al anfitrión que confirme que la sala sigue abierta. Seguimos intentando conectar…" onExit={onExit} onRetry={onRetry}/>
     : <Notice icon={<span className="ar-dots"><i/><i/><i/></span>} title="Conectando a la sala…" text={`PIN ${formatPin(pin)}`} onExit={onExit}/>;
   return <RoomView room={room} me={me} pin={pin} isHost={false} connected={hostHere}
     onAnswer={a=>net.current?.send('answer',a)} onExit={onExit}/>;
