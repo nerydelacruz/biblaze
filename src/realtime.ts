@@ -11,7 +11,7 @@ const key = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
 export const realtimeReady = Boolean(url && key);
 
 let client: SupabaseClient | null = null;
-function supabase() {
+export function supabase() {
   if (!client) client = createClient(url!, key!, { realtime: { params: { eventsPerSecond: 20 } } });
   return client;
 }
