@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, Flag, Lock, Timer, X } from 'lucide-react';
 import { build, games, mixPool, QuestionBody, type Question, type YourAnswer } from '../Arena';
 import { record } from '../stats';
+import { Ghosts, type View } from './pixel';
+export { Ghosts } from './pixel';
 
 /* ------------------------------------------------------------------ */
 /*  Motor común de los juegos de aventura: ciclo, controles, preguntas */
@@ -14,8 +17,13 @@ export interface Engine {
   W:number; H:number;
   controls:'dpad'|'platform'|'climb';
   update(dt:number, input:Input):Tick;
-  draw(ctx:CanvasRenderingContext2D, t:number):void;
+  /** Dibuja el cuadro: tu personaje, el nivel y los demás jugadores (view.others). */
+  draw(ctx:CanvasRenderingContext2D, t:number, view:View):void;
   progress():number;
+  /** Tu posición para la sala (x, y y datos del dibujo); la reciben los demás. */
+  pose():number[];
+  /** Distancia a partir de la cual un fantasma salta en lugar de deslizarse. */
+  snap?:number;
   afterCaught():void;
   afterGate():void;
   peek?():unknown;
@@ -39,9 +47,12 @@ export const fmtTime = (s:number) => `${Math.floor(s/60)}:${String(Math.floor(s%
 
 type Overlay = { need:number; reason:'caught'|'gate' };
 
-export function GameShell({ make, title, modo, sala, apodo, rivals, startDelay=3, onProgress, onFinish, onExit }:{
-  make:()=>Engine; title:string; modo:string; sala?:string; apodo?:string; rivals?:Rival[]; startDelay?:number;
-  onProgress?:(p:number, r:Result)=>void; onFinish?:(r:Result)=>void; onExit:()=>void;
+const POSE_MS = 250;
+const metaOf = (rivals?:Rival[]) => new Map((rivals??[]).filter(r=>!r.you).map(r=>[r.id,{name:r.name,color:r.color}]));
+
+export function GameShell({ make, title, modo, sala, apodo, rivals, ghosts, startDelay=3, onProgress, onPose, onFinish, onExit }:{
+  make:()=>Engine; title:string; modo:string; sala?:string; apodo?:string; rivals?:Rival[]; ghosts?:Ghosts; startDelay?:number;
+  onProgress?:(p:number, r:Result)=>void; onPose?:(s:number[], quiz:boolean)=>void; onFinish?:(r:Result)=>void; onExit:()=>void;
 }){
   const engine = useMemo(make,[]); // eslint-disable-line react-hooks/exhaustive-deps
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -53,7 +64,9 @@ export function GameShell({ make, title, modo, sala, apodo, rivals, startDelay=3
   const [progress,setProgress] = useState(0);
   const [done,setDone] = useState<Result|null>(null);
   const stats = useRef({ ok:0, bad:0, start:0, done:false });
-  const cb = useRef({ onProgress, onFinish }); cb.current = { onProgress, onFinish };
+  const cb = useRef({ onProgress, onFinish, onPose }); cb.current = { onProgress, onFinish, onPose };
+  const meta = useRef(metaOf(rivals)); meta.current = metaOf(rivals);
+  const myColor = rivals?.find(r=>r.you)?.color ?? '#8a69e0';
 
   useEffect(()=>{ overlayRef.current = overlay },[overlay]);
 
@@ -73,7 +86,7 @@ export function GameShell({ make, title, modo, sala, apodo, rivals, startDelay=3
     const c = canvas.current!; const ctx = c.getContext('2d')!;
     const dpr = Math.min(2, devicePixelRatio||1);
     c.width = engine.W*dpr; c.height = engine.H*dpr; ctx.setTransform(dpr,0,0,dpr,0,0);
-    let last = performance.now(), raf = 0, lastReport = 0;
+    let last = performance.now(), raf = 0, lastReport = 0, lastPose = 0, sentPose = '';
     const loop = (now:number) => {
       const dt = Math.min(.05,(now-last)/1000); last = now;
       const running = stats.current.start>0 && !overlayRef.current && !stats.current.done;
@@ -83,7 +96,13 @@ export function GameShell({ make, title, modo, sala, apodo, rivals, startDelay=3
         else if(t.caught){ open({need:1,reason:'caught'}) }
         else if(t.gate){ open({need:3,reason:'gate'}) }
       }
-      engine.draw(ctx, now/1000);
+      const others = ghosts ? ghosts.frame(dt, meta.current, engine.snap) : [];
+      engine.draw(ctx, now/1000, { others, spectate:false, color:myColor });
+      // Tu posición para los demás: 4 veces por segundo, y solo si cambió (o cada 2 s)
+      if(cb.current.onPose && stats.current.start && now-lastPose>POSE_MS){
+        const s = engine.pose().map(v=>Math.round(v*100)/100), q = !!overlayRef.current, key = s.join()+q;
+        if(key!==sentPose || now-lastPose>2000){ cb.current.onPose(s,q); sentPose=key; lastPose=now }
+      }
       if(now-lastReport>250){ lastReport=now; const p=engine.progress(); setProgress(p); if(stats.current.start) setElapsed((now-stats.current.start)/1000) }
       raf = requestAnimationFrame(loop);
     };
@@ -167,8 +186,10 @@ function QuizOverlay({need,reason,onAnswer,onDone}:{need:number;reason:'caught'|
     if(answer?.correct && hits>=need){ onDone(); return }
     setQ(build(mixPool[Math.floor(Math.random()*mixPool.length)])); setAnswer(null); setN(x=>x+1); setStart(performance.now());
   }
+  // Mientras se responde, la página de atrás no se desplaza
+  useEffect(()=>{ const prev=document.body.style.overflow; document.body.style.overflow='hidden'; return ()=>{ document.body.style.overflow=prev } },[]);
   const game = games.find(g=>g.id===q.game)!;
-  return <div className="gm-quiz" role="dialog" aria-modal="true">
+  return createPortal(<div className="gm-quiz" role="dialog" aria-modal="true" aria-label="Preguntas">
     <div className="gm-quiz-card">
       <div className="gm-quiz-head">
         <span className="eyebrow">{reason==='gate' ? <><Lock size={13}/> PUERTA CERRADA</> : <>¡TE ALCANZARON!</>}</span>
@@ -184,5 +205,26 @@ function QuizOverlay({need,reason,onAnswer,onDone}:{need:number;reason:'caught'|
         <button className="primary-button" autoFocus onClick={next}>{answer.correct&&hits>=need ? (reason==='gate'?'Abrir puerta':'Seguir') : 'Otra pregunta'} <ArrowRight size={17}/></button>
       </div>}
     </div>
-  </div>;
+  </div>, document.body);
+}
+
+/** Vista en vivo para quien proyecta la sala sin jugar: el nivel y a todos los jugadores. */
+export function LiveView({ make, ghosts, rivals }:{ make:()=>Engine; ghosts:Ghosts; rivals:Rival[] }){
+  const engine = useMemo(make,[]); // eslint-disable-line react-hooks/exhaustive-deps
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const meta = useRef(metaOf(rivals)); meta.current = metaOf(rivals);
+  useEffect(()=>{
+    const c = canvas.current!; const ctx = c.getContext('2d')!;
+    const dpr = Math.min(2, devicePixelRatio||1);
+    c.width = engine.W*dpr; c.height = engine.H*dpr; ctx.setTransform(dpr,0,0,dpr,0,0);
+    let last = performance.now(), raf = 0;
+    const loop = (now:number) => {
+      const dt = Math.min(.05,(now-last)/1000); last = now;
+      engine.draw(ctx, now/1000, { others:ghosts.frame(dt, meta.current, engine.snap), spectate:true, color:'#8a69e0' });
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    return ()=>cancelAnimationFrame(raf);
+  },[engine, ghosts]);
+  return <div className="gm-stage gm-live"><canvas ref={canvas} className="gm-canvas" style={{aspectRatio:`${engine.W}/${engine.H}`}}/></div>;
 }
