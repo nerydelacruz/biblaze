@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowLeft, ArrowRight, Check, Copy, Crown, Flame, Heart, LogIn, Play, Plus, RotateCcw, SkipForward, Trophy, Users, WifiOff, X } from 'lucide-react';
-import { award, Board, build, formats, games, mix, multiplier, PENALTY, QuestionBody, rank, type FormatId, type GameId, type Player, type Question, type YourAnswer } from './Arena';
+import { ArrowLeft, ArrowRight, Check, Copy, Crown, Flag, Flame, Heart, LogIn, Play, Plus, RotateCcw, SkipForward, Trophy, Users, WifiOff, X } from 'lucide-react';
+import { award, Board, build, formats, games, mix, mixPool, multiplier, PENALTY, QuestionBody, rank, type FormatId, type GameId, type Player, type Question, type YourAnswer } from './Arena';
+import { record } from './stats';
+import { adventures, fmtTime, GameShell, makeEngine, type AdventureId } from './juegos';
 import { formatPin, joinRoom, myId, newPin, realtimeReady } from './realtime';
 
 /* ------------------------------------------------------------------ */
@@ -8,11 +10,13 @@ import { formatPin, joinRoom, myId, newPin, realtimeReady } from './realtime';
 /*  y calcula los puntos; los jugadores solo mandan sus respuestas.    */
 /* ------------------------------------------------------------------ */
 
-type RoomPhase = 'lobby'|'intro'|'question'|'result'|'final';
-type NetPlayer = { id:string; name:string; color:string; score:number; streak:number; lives:number; last:number|null; ok?:boolean; answered:boolean; online:boolean };
-type Room = { sid:string; seq:number; phase:RoomPhase; format:FormatId; plan:GameId[]; index:number; question:Question|null; players:NetPlayer[]; prevRank:Record<string,number>; hostId:string; hostName:string; hostPlays:boolean; closed?:boolean };
+type RoomPhase = 'lobby'|'intro'|'question'|'result'|'play'|'final';
+type Modo = 'preguntas'|AdventureId;
+type ProgressMsg = { id:string; p:number; done:boolean; time?:number };
+type NetPlayer = { id:string; name:string; color:string; score:number; streak:number; lives:number; last:number|null; ok?:boolean; answered:boolean; online:boolean; progress?:number; done?:boolean; time?:number };
+type Room = { sid:string; seq:number; phase:RoomPhase; format:FormatId; plan:GameId[]; index:number; question:Question|null; players:NetPlayer[]; prevRank:Record<string,number>; hostId:string; hostName:string; hostPlays:boolean; modo:Modo; seed:number; closed?:boolean };
 type AnswerMsg = { id:string; index:number; at:number; correct:boolean; quality:number };
-type Setup = { format:FormatId; game:GameId|'mix'; count:number; hostPlays:boolean };
+type Setup = { modo:Modo; format:FormatId; game:GameId|'mix'; count:number; hostPlays:boolean };
 
 const palette = ['#8a69e0','#e0896a','#4f9bd9','#58b38a','#d5ad40','#d96a9a','#4fb3b3','#9a7b5c','#6c7ae0','#c0784a'];
 const MAX_PLAYERS = 20;
@@ -30,7 +34,7 @@ function newPlayer(id:string, name:string, taken:NetPlayer[]):NetPlayer {
 function makePlan(s:Setup):GameId[] {
   if(s.game!=='mix') return Array(s.count).fill(s.game);
   const out:GameId[] = [];
-  while(out.length<s.count) out.push(...mix(games.map(g=>g.id)));
+  while(out.length<s.count) out.push(...mix(mixPool));
   return out.slice(0,s.count);
 }
 const cleanName = (s:string) => s.replace(/\s+/g,' ').trim().slice(0,18);
@@ -51,7 +55,7 @@ export default function Online({onBack}:{onBack:()=>void}){
 function Entry({onBack,onHost,onJoin}:{onBack:()=>void;onHost:(name:string,s:Setup)=>void;onJoin:(pin:string,name:string)=>void}){
   const [name,setName] = useState(()=>localStorage.getItem(NAME_KEY) ?? '');
   const [pin,setPin] = useState(()=>(new URLSearchParams(location.search).get('sala') ?? '').replace(/\D/g,'').slice(0,6));
-  const [setup,setSetup] = useState<Setup>({ format:'sala', game:'mix', count:10, hostPlays:false });
+  const [setup,setSetup] = useState<Setup>({ modo:'preguntas', format:'sala', game:'mix', count:10, hostPlays:false });
   const n = cleanName(name);
   const keep = () => localStorage.setItem(NAME_KEY, n);
   return <section className="ol-wrap">
@@ -74,9 +78,13 @@ function Entry({onBack,onHost,onJoin}:{onBack:()=>void;onHost:(name:string,s:Set
 
       <form className="ol-card" onSubmit={e=>{e.preventDefault(); if(n){keep(); onHost(n,setup)}}}>
         <span className="section-kicker">CREAR SALA</span><h2>Soy el anfitrión</h2>
-        <div className="ol-seg" role="radiogroup" aria-label="Formato">{formats.map(f=><button type="button" key={f.id} role="radio" aria-checked={setup.format===f.id} className={setup.format===f.id?'is-on':''} onClick={()=>setSetup(s=>({...s,format:f.id}))}><f.icon size={15}/> {f.name}</button>)}</div>
-        <label className="ol-field"><span>Juegos</span><select value={setup.game} onChange={e=>setSetup(s=>({...s,game:e.target.value as Setup['game']}))}><option value="mix">Ronda mixta (todos los juegos)</option>{games.map(g=><option key={g.id} value={g.id}>{g.name}</option>)}</select></label>
-        <div className="ol-field"><span>Preguntas</span><div className="ol-seg">{[5,10,15].map(c=><button type="button" key={c} className={setup.count===c?'is-on':''} onClick={()=>setSetup(s=>({...s,count:c}))}>{c}</button>)}</div></div>
+        <div className="ol-field"><span>Modo de juego</span><div className="ol-seg" role="radiogroup" aria-label="Modo de juego">
+          <button type="button" role="radio" aria-checked={setup.modo==='preguntas'} className={setup.modo==='preguntas'?'is-on':''} onClick={()=>setSetup(s=>({...s,modo:'preguntas'}))}>Preguntas</button>
+          {adventures.map(a=><button type="button" key={a.id} role="radio" aria-checked={setup.modo===a.id} className={setup.modo===a.id?'is-on':''} onClick={()=>setSetup(s=>({...s,modo:a.id,format:'sala'}))}>{a.name}</button>)}
+        </div>{setup.modo!=='preguntas' && <small className="ol-hint">{adventures.find(a=>a.id===setup.modo)!.desc} {adventures.find(a=>a.id===setup.modo)!.rule}</small>}</div>
+        {setup.modo==='preguntas' && <><div className="ol-seg" role="radiogroup" aria-label="Formato">{formats.map(f=><button type="button" key={f.id} role="radio" aria-checked={setup.format===f.id} className={setup.format===f.id?'is-on':''} onClick={()=>setSetup(s=>({...s,format:f.id}))}><f.icon size={15}/> {f.name}</button>)}</div>
+        <label className="ol-field"><span>Juegos</span><select value={setup.game} onChange={e=>setSetup(s=>({...s,game:e.target.value as Setup['game']}))}><option value="mix">Ronda mixta (versículo por versículo)</option>{games.map(g=><option key={g.id} value={g.id}>{g.name}</option>)}</select></label>
+        <div className="ol-field"><span>Preguntas</span><div className="ol-seg">{[5,10,15].map(c=><button type="button" key={c} className={setup.count===c?'is-on':''} onClick={()=>setSetup(s=>({...s,count:c}))}>{c}</button>)}</div></div></>}
         <label className="ol-check"><input type="checkbox" checked={setup.hostPlays} onChange={e=>setSetup(s=>({...s,hostPlays:e.target.checked}))}/> Yo también juego desde este dispositivo</label>
         <button className="primary-button" disabled={!n}><Plus size={17}/> Crear sala</button>
       </form>
@@ -89,7 +97,8 @@ function Entry({onBack,onHost,onJoin}:{onBack:()=>void;onHost:(name:string,s:Set
 function HostRoom({pin,name,setup,onExit}:{pin:string;name:string;setup:Setup;onExit:()=>void}){
   const me = useMemo(myId,[]);
   const [room,setRoom] = useState<Room>(()=>({ sid:crypto.randomUUID(), seq:0, phase:'lobby', format:setup.format, plan:makePlan(setup), index:0, question:null,
-    players: setup.hostPlays ? [newPlayer(me,name,[])] : [], prevRank:{}, hostId:me, hostName:name, hostPlays:setup.hostPlays }));
+    players: setup.hostPlays ? [newPlayer(me,name,[])] : [], prevRank:{}, hostId:me, hostName:name, hostPlays:setup.hostPlays, modo:setup.modo, seed:0 }));
+  const dirty = useRef(false);
   const roomRef = useRef(room);
   const net = useRef<ReturnType<typeof joinRoom>|null>(null);
   const answers = useRef<Record<string,AnswerMsg>>({});
@@ -140,17 +149,37 @@ function HostRoom({pin,name,setup,onExit}:{pin:string;name:string;setup:Setup;on
     if(over) update(r=>({...r,phase:'final'})); else goIntro(r.index+1);
   }
 
+  /* ----- Carreras (juegos de aventura) ----- */
+  function startRace(){
+    update(r=>({...r, sid:crypto.randomUUID(), phase:'play', seed:Math.floor(Math.random()*2**31), players:r.players.map(p=>({...p,progress:0,done:false,time:undefined,score:0}))}));
+  }
+  function receiveProgress(m:ProgressMsg){
+    const r = roomRef.current;
+    if(r.phase!=='play') return;
+    const p = r.players.find(x=>x.id===m.id);
+    if(!p || p.done) return;
+    const prog = Math.max(p.progress??0, Math.max(0,Math.min(1,Number(m.p)||0)));
+    const time = m.done ? Math.max(1,Number(m.time)||0) : undefined;
+    const np:NetPlayer = {...p, progress:m.done?1:prog, done:!!m.done, time, score: m.done ? 1_000_000-Math.round(time!*100) : Math.round(prog*1000)};
+    const next = {...r, players:r.players.map(x=>x.id===m.id?np:x)};
+    if(m.done){
+      commit(next);
+      if(next.players.filter(x=>x.online).every(x=>x.done)) update(r=>({...r,phase:'final'}));
+    } else { roomRef.current=next; setRoom(next); dirty.current=true }
+  }
+  const endRace = () => update(r=>({...r,phase:'final'}));
+
   function rematch(){
     clearTimeout(introTimer.current);
     update(r=>({...r, sid:crypto.randomUUID(), phase:'lobby', index:0, question:null, prevRank:{}, plan:makePlan(setup),
-      players:r.players.filter(p=>p.online).map(p=>({...p,score:0,streak:0,lives:3,last:null,ok:undefined,answered:false}))}));
+      players:r.players.filter(p=>p.online).map(p=>({...p,score:0,streak:0,lives:3,last:null,ok:undefined,answered:false,progress:0,done:false,time:undefined}))}));
   }
 
   function close(){ net.current?.send('state',{...roomRef.current,closed:true}); onExit() }
 
   useEffect(()=>{
     const n = joinRoom(pin,{id:me,name,role:'host'},{
-      onEvent:(e,p)=>{ if(e==='hello') n.send('state',roomRef.current); if(e==='answer') receiveAnswer(p as AnswerMsg) },
+      onEvent:(e,p)=>{ if(e==='hello') n.send('state',roomRef.current); if(e==='answer') receiveAnswer(p as AnswerMsg); if(e==='progress') receiveProgress(p as ProgressMsg) },
       onPresence:people=>update(r=>{
         const online = new Set(people.map(p=>p.id));
         let players = r.players.map(p=>({...p, online:p.id===me || online.has(p.id)}));
@@ -167,6 +196,8 @@ function HostRoom({pin,name,setup,onExit}:{pin:string;name:string;setup:Setup;on
     net.current = n;
     // Reenvío periódico: quien perdió un mensaje se pone al día en pocos segundos
     const resync = window.setInterval(()=>n.send('state',roomRef.current),3000);
+    // Avance de la carrera: se agrupa y se envía como mucho cada 1.5 s
+    const flush = window.setInterval(()=>{ if(dirty.current){ dirty.current=false; commit(roomRef.current) } },1500);
     const bye = () => n.send('state',{...roomRef.current,closed:true});
     window.addEventListener('beforeunload', bye);
     // El reloj de la sala: cierra la pregunta cuando todos respondieron o se acabó el tiempo
@@ -176,12 +207,12 @@ function HostRoom({pin,name,setup,onExit}:{pin:string;name:string;setup:Setup;on
       const pending = r.players.filter(p=>alive(r,p) && p.online && !p.answered).length;
       if(pending===0 || (Date.now()-qStart.current)/1000 > r.question!.limit+GRACE_S) closeQuestion();
     },250);
-    return ()=>{ window.removeEventListener('beforeunload', bye); clearInterval(tick); clearInterval(resync); clearTimeout(introTimer.current); n.leave(); net.current=null };
+    return ()=>{ window.removeEventListener('beforeunload', bye); clearInterval(tick); clearInterval(resync); clearInterval(flush); clearTimeout(introTimer.current); n.leave(); net.current=null };
   },[]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const canStart = room.players.length>=minPlayers(room.format) && (room.format!=='duelo' || room.players.length===2);
   return <RoomView room={room} me={me} pin={pin} isHost connected={connected}
-    onAnswer={a=>receiveAnswer(a)} onStart={canStart?()=>goIntro(0):undefined} onSkip={closeQuestion} onNext={next} onRematch={rematch} onExit={close}/>;
+    onAnswer={a=>receiveAnswer(a)} onProgress={receiveProgress} onEnd={endRace} onStart={canStart?()=>(room.modo==='preguntas'?goIntro(0):startRace()):undefined} onSkip={closeQuestion} onNext={next} onRematch={rematch} onExit={close}/>;
 }
 
 /* ------------------------------ Jugador ----------------------------- */
@@ -223,7 +254,7 @@ function PlayerRoom({pin,name,onExit,onRetry}:{pin:string;name:string;onExit:()=
     ? <Notice icon={<WifiOff size={26}/>} title={`No encontramos la sala ${formatPin(pin)}`} text="Revisa el PIN o pide al anfitrión que confirme que la sala sigue abierta. Seguimos intentando conectar…" onExit={onExit} onRetry={onRetry}/>
     : <Notice icon={<span className="ar-dots"><i/><i/><i/></span>} title="Conectando a la sala…" text={`PIN ${formatPin(pin)}`} onExit={onExit}/>;
   return <RoomView room={room} me={me} pin={pin} isHost={false} connected={hostHere}
-    onAnswer={a=>net.current?.send('answer',a)} onExit={onExit}/>;
+    onAnswer={a=>net.current?.send('answer',a)} onProgress={m=>net.current?.send('progress',m)} onExit={onExit}/>;
 }
 
 function Notice({icon,title,text,onExit,onRetry}:{icon:ReactNode;title:string;text:string;onExit:()=>void;onRetry?:()=>void}){
@@ -234,10 +265,10 @@ function Notice({icon,title,text,onExit,onRetry}:{icon:ReactNode;title:string;te
 
 /* ------------------------------- Vista ------------------------------ */
 
-type ViewProps = { room:Room; me:string; pin:string; isHost:boolean; connected:boolean; onAnswer:(a:AnswerMsg)=>void; onExit:()=>void;
+type ViewProps = { room:Room; me:string; pin:string; isHost:boolean; connected:boolean; onAnswer:(a:AnswerMsg)=>void; onProgress:(m:ProgressMsg)=>void; onEnd?:()=>void; onExit:()=>void;
   onStart?:()=>void; onSkip?:()=>void; onNext?:()=>void; onRematch?:()=>void };
 
-function RoomView({room,me,pin,isHost,connected,onAnswer,onExit,onStart,onSkip,onNext,onRematch}:ViewProps){
+function RoomView({room,me,pin,isHost,connected,onAnswer,onProgress,onEnd,onExit,onStart,onSkip,onNext,onRematch}:ViewProps){
   const players = asPlayers(room.players,me);
   const mine = room.players.find(p=>p.id===me);
   const canPlay = !!mine && alive(room,mine);
@@ -257,6 +288,7 @@ function RoomView({room,me,pin,isHost,connected,onAnswer,onExit,onStart,onSkip,o
     const at = timeout ? q.limit : Math.min(q.limit,(Date.now()-localStart)/1000);
     const full:YourAnswer = {...a, at, timeout};
     setOwn({sid:room.sid,index:room.index,a:full});
+    record({ game:q.game, ref:q.ref, correct:full.correct, quality:full.quality, seconds:at }, { modo:'vivo', sala:pin, apodo:mine?.name });
     onAnswer({id:me,index:room.index,at,correct:full.correct,quality:full.quality});
   }
   useEffect(()=>{ if(q && room.phase==='question' && elapsed>=q.limit) submit({correct:false,quality:0},true) },[now]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -272,7 +304,23 @@ function RoomView({room,me,pin,isHost,connected,onAnswer,onExit,onStart,onSkip,o
   </div>;
 
   if(room.phase==='lobby') return <section className="ar-match">{bar}<Lobby room={room} me={me} pin={pin} isHost={isHost} onStart={onStart}/></section>;
-  if(room.phase==='final') return <section className="ar-match">{bar}<OnlinePodium players={players} format={room.format} isHost={isHost} onExit={onExit} onRematch={onRematch}/></section>;
+  if(room.phase==='final') return <section className="ar-match">{bar}<OnlinePodium players={players} format={room.format} modo={room.modo} isHost={isHost} onExit={onExit} onRematch={onRematch}/></section>;
+  if(room.phase==='play'){
+    const adv = adventures.find(a=>a.id===room.modo)!;
+    const rivals = room.players.map(p=>({ id:p.id, name:p.name, color:p.color, progress:p.progress??0, done:!!p.done, time:p.time, you:p.id===me }));
+    const hostBar = isHost && <div className="ol-race-host"><span>Carrera en curso · {room.players.filter(p=>p.done).length} de {room.players.length} llegaron</span><button className="secondary-button" onClick={onEnd}><Flag size={15}/> Terminar carrera</button></div>;
+    if(mine) return <>{hostBar}<GameShell key={room.sid} title={adv.name} modo={room.modo} sala={pin} apodo={mine.name} rivals={rivals}
+      make={()=>makeEngine(room.modo as AdventureId, room.seed)}
+      onProgress={(p)=>onProgress({id:me,p,done:false})} onFinish={r=>onProgress({id:me,p:1,done:true,time:r.seconds})}
+      onExit={()=>{ if(!isHost || confirm('¿Cerrar la sala para todos?')) onExit() }}/></>;
+    return <section className="ar-match">{bar}{hostBar}<div className="ol-race">
+      <h1>{adv.name}</h1><p>{adv.desc}</p>
+      {[...rivals].sort((a,b)=>(+b.done)-(+a.done) || (a.done&&b.done ? (a.time??0)-(b.time??0) : b.progress-a.progress)).map((r,i)=><div key={r.id} className="ol-race-row">
+        <span className="gm-pos">{i+1}</span><span className="ar-avatar" style={{background:r.color}}>{r.name[0]?.toUpperCase()}</span><strong>{r.name}</strong>
+        <div className="gm-track big"><span style={{width:`${Math.round(r.progress*100)}%`,background:r.color}}/></div>
+        <b>{r.done ? fmtTime(r.time??0) : `${Math.round(r.progress*100)}%`}</b></div>)}
+    </div></section>;
+  }
   if(!q) return null;
 
   const game = games.find(g=>g.id===q.game)!;
@@ -331,7 +379,7 @@ function Lobby({room,me,pin,isHost,onStart}:{room:Room;me:string;pin:string;isHo
       <span className="section-kicker">ENTRA CON ESTE PIN</span>
       <strong className="ol-pin">{formatPin(pin)}</strong>
       {isHost && <button className="secondary-button" onClick={()=>{ navigator.clipboard?.writeText(link).then(()=>{setCopied(true); setTimeout(()=>setCopied(false),1800)}) }}>{copied?<Check size={15}/>:<Copy size={15}/>} {copied?'Enlace copiado':'Copiar enlace de invitación'}</button>}
-      <p>{format.name} · {room.plan.length} preguntas · {mixed ? 'ronda mixta' : games.find(g=>g.id===room.plan[0])!.name}<br/>Anfitrión: {room.hostName}</p>
+      <p>{room.modo!=='preguntas' ? `Carrera · ${adventures.find(a=>a.id===room.modo)!.name}` : `${format.name} · ${room.plan.length} preguntas · ${mixed ? 'ronda mixta' : games.find(g=>g.id===room.plan[0])!.name}`}<br/>Anfitrión: {room.hostName}</p>
     </div>
     <div className="ol-players">
       <div className="ol-players-head"><span className="section-kicker">JUGADORES</span><b>{room.players.length}{room.format==='duelo'?' / 2':` / ${MAX_PLAYERS}`}</b></div>
@@ -344,21 +392,24 @@ function Lobby({room,me,pin,isHost,onStart}:{room:Room;me:string;pin:string;isHo
   </div>;
 }
 
-function OnlinePodium({players,format,isHost,onExit,onRematch}:{players:Player[];format:FormatId;isHost:boolean;onExit:()=>void;onRematch?:()=>void}){
+function OnlinePodium({players,format,modo,isHost,onExit,onRematch}:{players:Player[];format:FormatId;modo:Modo;isHost:boolean;onExit:()=>void;onRematch?:()=>void}){
+  const race = modo!=='preguntas';
+  const label = (p:Player&{progress?:number;done?:boolean;time?:number}) => !race ? p.score.toLocaleString('es') : p.done ? fmtTime(p.time??0) : `${Math.round((p.progress??0)*100)}%`;
   const sorted = rank(players);
   const pos = sorted.findIndex(p=>p.you);
   const you = sorted[pos];
   const top = sorted.slice(0,3);
   const order = [top[1],top[0],top[2]].filter(Boolean);
+  const jug = `${sorted.length} ${sorted.length===1?'jugador':'jugadores'}`;
   const out = !!you && format==='eliminacion' && you.lives<=0 && pos!==0;
   return <section className="ar-final">
     <div className="eyebrow"><Trophy size={14}/> PARTIDA TERMINADA</div>
     <h1>{!you ? `¡${sorted[0]?.name ?? 'Nadie'} ganó la partida!` : out ? 'Te quedaste sin vidas.' : pos===0 ? '¡Ganaste la partida!' : `Quedaste en el puesto ${pos+1}.`}</h1>
-    <p>{you ? `${you.score.toLocaleString('es')} puntos de ${sorted.length} jugadores` : `${sorted.length} jugadores en la sala`}</p>
+    <p>{you ? (race ? `${label(you)} · ${jug}` : `${you.score.toLocaleString('es')} puntos de ${jug}`) : `${jug} en la sala`}</p>
     <div className="ar-podium">{order.map(p=>{ const place=sorted.indexOf(p)+1; return <div key={p.id} className={`ar-step place-${place} ${p.you?'is-you':''}`}>
-      <span className="ar-avatar big" style={{background:p.color}}>{p.name[0]?.toUpperCase()}</span><strong>{p.name}</strong><small>{p.score.toLocaleString('es')}</small>
+      <span className="ar-avatar big" style={{background:p.color}}>{p.name[0]?.toUpperCase()}</span><strong>{p.name}</strong><small>{label(p)}</small>
       <div className="ar-step-block">{place===1?<Crown size={22}/>:place}</div></div>})}</div>
-    {sorted.length>3 && <ol className="ol-rest" start={4}>{sorted.slice(3).map(p=><li key={p.id} className={p.you?'is-you':''}><span>{p.name}</span><b>{p.score.toLocaleString('es')}</b></li>)}</ol>}
+    {sorted.length>3 && <ol className="ol-rest" start={4}>{sorted.slice(3).map(p=><li key={p.id} className={p.you?'is-you':''}><span>{p.name}</span><b>{label(p)}</b></li>)}</ol>}
     <div className="result-actions"><button className="secondary-button" onClick={onExit}><ArrowLeft size={17}/> {isHost?'Cerrar sala':'Salir'}</button>
       {isHost ? <button className="primary-button" onClick={onRematch}><RotateCcw size={17}/> Revancha con el mismo grupo</button> : <span className="ol-hint">El anfitrión puede iniciar una revancha.</span>}</div>
   </section>;

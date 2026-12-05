@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, Columns2, Crown, Eye, Flame, Heart, Hourglass, ListOrdered, MessageSquareQuote, Play, ScanSearch, Sprout, Swords, Timer, Trophy, Users, X, Zap } from 'lucide-react';
+import { ArrowDownUp, ArrowLeft, ArrowRight, BookOpen, BookOpenCheck, Bookmark, Check, Columns2, Hash, LayoutList, Puzzle, Replace, Undo2, Crown, Eye, Flame, Heart, Hourglass, ListOrdered, MessageSquareQuote, Play, ScanSearch, Sprout, Swords, Timer, Trophy, Users, X, Zap } from 'lucide-react';
 import { chapters } from './scripture';
 import Online from './Online';
+import { buildVerseQuestion, verseGames } from './preguntas';
+import { record } from './stats';
+import { adventures, GameShell, makeEngine, type AdventureId } from './juegos';
 
 /* ------------------------------------------------------------------ */
 /*  Vista previa del modo competitivo (rivales simulados, sin red)     */
 /* ------------------------------------------------------------------ */
 
 type Verse = { n:number; text:string; meaning:string; book:string; chapter:number };
-export type GameId = 'reveal'|'quien'|'vecino'|'interpreta'|'libro'|'detalle'|'antes';
+export type GameId = 'cita'|'cual'|'numero'|'termina'|'cambiada'|'segun'|'anterior'|'ordena'|'secciones'|'reveal'|'quien'|'vecino'|'interpreta'|'libro'|'detalle'|'antes';
 export type FormatId = 'sala'|'duelo'|'eliminacion';
 
 const allVerses: Verse[] = chapters.flatMap(c => c.verses as Verse[]);
@@ -18,6 +21,15 @@ const pick = <T,>(items:T[]) => items[Math.floor(Math.random()*items.length)];
 const clip = (s:string, n=15) => { const w=s.split(' '); return w.length>n ? w.slice(0,n).join(' ')+'…' : s };
 
 export const games: { id:GameId; name:string; desc:string; tag:string; level:number; icon:typeof Eye }[] = [
+  { id:'cita', name:'Cita el versículo', desc:'Te damos la referencia y tres textos parecidos de versículos vecinos. Elige el que dice exactamente ese versículo.', tag:'Versículo', level:2, icon:BookOpen },
+  { id:'cual', name:'¿Qué versículo es?', desc:'Lees un versículo completo y eliges su referencia entre versículos cercanos.', tag:'Referencia', level:2, icon:Bookmark },
+  { id:'numero', name:'¿En qué versículo?', desc:'Una frase del capítulo y cuatro números de versículo. Ubica dónde está escrita.', tag:'Ubicación', level:3, icon:Hash },
+  { id:'termina', name:'Termina el versículo', desc:'Arma el final del versículo, o el versículo completo, con sus palabras en desorden. Hay palabras de más.', tag:'Texto exacto', level:3, icon:Puzzle },
+  { id:'cambiada', name:'Palabra cambiada', desc:'Una palabra del versículo fue cambiada por otra del capítulo. Tócala.', tag:'Precisión', level:3, icon:Replace },
+  { id:'segun', name:'Según el versículo', desc:'Preguntas sobre lo que dice cada versículo: qué ocurre, quién, cuánto, dónde.', tag:'Contenido', level:2, icon:BookOpenCheck },
+  { id:'anterior', name:'Versículo anterior', desc:'Ves un versículo; elige el que va justo antes. El capítulo en orden, sin huecos.', tag:'Secuencia', level:3, icon:Undo2 },
+  { id:'ordena', name:'Ordena el versículo', desc:'Un versículo largo partido en fragmentos desordenados. Tócalos en el orden correcto.', tag:'Estructura', level:3, icon:ArrowDownUp },
+  { id:'secciones', name:'Estructura del capítulo', desc:'Une cada grupo de versículos con la sección del capítulo a la que pertenece.', tag:'Capítulo', level:2, icon:LayoutList },
   { id:'reveal', name:'Revelación progresiva', desc:'El versículo aparece palabra por palabra. Elige la referencia en cuanto la reconozcas: mientras menos palabras necesites, más puntos.', tag:'Velocidad', level:3, icon:Eye },
   { id:'quien', name:'¿Quién lo dijo?', desc:'Una frase del pasaje y cuatro personajes. Identifica quién la pronunció.', tag:'Personajes', level:2, icon:MessageSquareQuote },
   { id:'vecino', name:'Versículo vecino', desc:'Te mostramos un versículo; elige el que viene justo después. Conoce la secuencia, no solo frases sueltas.', tag:'Secuencia', level:3, icon:ListOrdered },
@@ -89,11 +101,18 @@ export type Question =
   | { kind:'reveal'; game:GameId; words:string[]; options:string[]; answer:number; ref:string; limit:number; explain:string }
   | { kind:'choice'; game:GameId; prompt:string; quote?:string; options:string[]; answer:number; ref:string; limit:number; explain:string }
   | { kind:'match'; game:GameId; prompt:string; left:string[]; right:string[]; solution:number[]; ref:string; limit:number; explain:string }
-  | { kind:'rapid'; game:GameId; prompt:string; items:RapidItem[]; itemTime:number; ref:string; limit:number; explain:string };
+  | { kind:'rapid'; game:GameId; prompt:string; items:RapidItem[]; itemTime:number; ref:string; limit:number; explain:string }
+  | { kind:'build'; game:GameId; prompt:string; prefix:string; words:string[]; bank:string[]; ref:string; limit:number; explain:string }
+  | { kind:'spot'; game:GameId; prompt:string; words:string[]; wrong:number; original:string; ref:string; limit:number; explain:string }
+  | { kind:'order'; game:GameId; prompt:string; pieces:string[]; shuffled:number[]; ref:string; limit:number; explain:string };
+
+/** Ronda mixta: sobre todo preguntas que exigen saberse cada versículo. */
+export const mixPool: GameId[] = ['cita','cual','numero','termina','cambiada','segun','anterior','ordena','secciones','vecino','detalle','quien'];
 
 const REVEAL_STEP = 0.32;
 
 export function build(game:GameId):Question {
+  if ((verseGames as string[]).includes(game)) return buildVerseQuestion(game);
   if (game==='reveal') {
     const v = pick(allVerses.filter(x=>x.text.split(' ').length>=12));
     const near = mix(allVerses.filter(x=>x.book===v.book && x.n!==v.n).sort((a,b)=>Math.abs(a.n-v.n)-Math.abs(b.n-v.n)).slice(0,6)).slice(0,3);
@@ -155,8 +174,10 @@ export default function Arena(){
   const [plan,setPlan] = useState<GameId[]|null>(null);
   const [runId,setRunId] = useState(0);
   const [online,setOnline] = useState(()=>new URLSearchParams(location.search).has('sala'));
+  const [adventure,setAdventure] = useState<AdventureId|null>(null);
   const start = (p:GameId[]) => { setPlan(p); setRunId(x=>x+1) };
   if (online) return <Online onBack={()=>setOnline(false)}/>;
+  if (adventure) return <GameShell key={runId} title={adventures.find(a=>a.id===adventure)!.name} modo={adventure} make={()=>makeEngine(adventure, Date.now())} onExit={()=>setAdventure(null)}/>;
   if (plan) return <Match key={runId} format={format} plan={plan} onExit={()=>setPlan(null)} onReplay={()=>start(plan)}/>;
   return <section className="ar-lobby">
     <div className="ar-hero">
@@ -165,7 +186,15 @@ export default function Arena(){
         <h1>Compite en tiempo real<span>.</span></h1>
         <p>Siete juegos nuevos, más exigentes y contra el reloj. Crea una sala y compite en vivo con tu grupo, o practica primero contra rivales simulados.</p>
       </div>
-      <div className="ar-hero-actions"><button className="primary-button" onClick={()=>setOnline(true)}><Users size={17}/> Jugar en línea</button><button className="secondary-button" onClick={()=>start(mix(games.map(g=>g.id)))}><Play size={17}/> Práctica con bots</button></div>
+      <div className="ar-hero-actions"><button className="primary-button" onClick={()=>setOnline(true)}><Users size={17}/> Jugar en línea</button><button className="secondary-button" onClick={()=>start(mix(mixPool).slice(0,8))}><Play size={17}/> Práctica con bots</button></div>
+    </div>
+
+    <div className="ar-block">
+      <div className="ar-block-head"><span className="section-kicker">JUEGOS DE AVENTURA</span><h2>Corre, escapa y responde</h2><p>Cada vez que te alcanzan aparece una pregunta, y las puertas no se abren hasta que respondas bien. En vivo, gana quien llega primero.</p></div>
+      <div className="ad-cards">{adventures.map(a=><article key={a.id} className={`ad-card ad-${a.id}`}>
+        <span className="ad-place">{a.place}</span><h3>{a.name}</h3><p>{a.desc}</p><small>{a.rule}</small>
+        <button className="primary-button" onClick={()=>{ setRunId(x=>x+1); setAdventure(a.id) }}><Play size={16}/> Jugar solo</button>
+      </article>)}</div>
     </div>
 
     <div className="ar-block">
@@ -199,7 +228,7 @@ export default function Arena(){
 }
 
 export type Phase = 'intro'|'question'|'waiting'|'result'|'final';
-export type YourAnswer = { at:number; correct:boolean; quality:number; timeout?:boolean; picked?:number; match?:number[]; marks?:boolean[] };
+export type YourAnswer = { at:number; correct:boolean; quality:number; timeout?:boolean; picked?:number; match?:number[]; marks?:boolean[]; seq?:number[] };
 
 function Match({format,plan,onExit,onReplay}:{format:FormatId;plan:GameId[];onExit:()=>void;onReplay:()=>void}){
   const questions = useMemo(()=>plan.map(build),[plan]);
@@ -225,7 +254,7 @@ function Match({format,plan,onExit,onReplay}:{format:FormatId;plan:GameId[];onEx
   // Intro de cada pregunta (cuenta regresiva)
   useEffect(()=>{ if(phase!=='intro') return; const t=setTimeout(()=>{
     const plan:BotPlan={};
-    players.filter(p=>!p.you && alive(p)).forEach(p=>{ const hard=q.kind==='match'||q.kind==='rapid'; plan[p.id]={ at:q.limit*(hard?.5+Math.random()*.42:q.kind==='reveal'?.4+Math.random()*.45:.22+Math.random()*.55), correct:Math.random()<p.acc*(hard?.85:1) } });
+    players.filter(p=>!p.you && alive(p)).forEach(p=>{ const hard=q.kind==='match'||q.kind==='rapid'||q.kind==='build'||q.kind==='order'||q.kind==='spot'; plan[p.id]={ at:q.limit*(hard?.5+Math.random()*.42:q.kind==='reveal'?.4+Math.random()*.45:.22+Math.random()*.55), correct:Math.random()<p.acc*(hard?.85:1) } });
     setBots(plan); setAnswer(null); setStartAt(Date.now()); setNow(Date.now()); setPhase('question');
   },2200); return ()=>clearTimeout(t) },[phase,index]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -238,6 +267,7 @@ function Match({format,plan,onExit,onReplay}:{format:FormatId;plan:GameId[];onEx
   function submit(a:YourAnswer){
     if(phase!=='question') return;
     setAnswer(a);
+    record({ game:q.game, ref:q.ref, correct:a.correct, quality:a.quality, seconds:a.at }, { modo:'practica' });
     // Los rivales que aún piensan responden en el siguiente segundo y medio
     setBots(b=>Object.fromEntries(Object.entries(b).map(([id,x])=>[id, x.at>a.at ? {...x, at:Math.min(q.limit, a.at+.3+Math.random()*1.2)} : x])));
     setPhase('waiting');
@@ -347,6 +377,9 @@ export function QuestionBody({q,elapsed,locked,reveal,answer,onSubmit}:{q:Questi
     <Options options={q.options} answer={q.answer} picked={answer?.picked} locked={locked} reveal={reveal} grid={q.options.every(o=>o.length<40)} onPick={i=>onSubmit({picked:i,correct:i===q.answer,quality:i===q.answer?1:0})}/>
   </>;
   if(q.kind==='match') return <MatchBoard q={q} locked={locked} reveal={reveal} answer={answer} onSubmit={onSubmit}/>;
+  if(q.kind==='build') return <BuildBoard q={q} locked={locked} reveal={reveal} answer={answer} onSubmit={onSubmit}/>;
+  if(q.kind==='spot') return <SpotBoard q={q} locked={locked} reveal={reveal} answer={answer} onSubmit={onSubmit}/>;
+  if(q.kind==='order') return <OrderBoard q={q} locked={locked} reveal={reveal} answer={answer} onSubmit={onSubmit}/>;
   return <Rapid q={q} locked={locked} reveal={reveal} answer={answer} onSubmit={onSubmit}/>;
 }
 
@@ -376,6 +409,63 @@ function MatchBoard({q,locked,reveal,answer,onSubmit}:{q:Extract<Question,{kind:
         {owner>=0&&<span className="ar-swatch" style={{background:colors[owner]}}/>}{r}</button>})}</div>
     </div>
     {!locked && <div className="ar-actions"><small className="ar-hint">Elige un elemento a la izquierda y luego su significado.</small><button className="primary-button" disabled={!complete} onClick={send}>Enviar parejas <Check size={17}/></button></div>}
+  </>;
+}
+
+type BoardProps<K extends Question['kind']> = { q:Extract<Question,{kind:K}>; locked:boolean; reveal:boolean; answer:YourAnswer|null; onSubmit:(a:Omit<YourAnswer,'at'>)=>void };
+
+/** Arma el versículo tocando palabras en desorden (hay palabras de más). */
+function BuildBoard({q,locked,reveal,answer,onSubmit}:BoardProps<'build'>){
+  const [seq,setSeq] = useState<number[]>([]);
+  const shown = answer?.seq ?? seq;
+  const full = seq.length===q.words.length;
+  const ok = (i:number) => q.bank[shown[i]]===q.words[i];
+  function send(){ const hits=q.words.filter((w,i)=>q.bank[seq[i]]===w).length; onSubmit({ seq, correct:hits===q.words.length, quality:hits/q.words.length }) }
+  return <>
+    <h1 className="ar-prompt">{q.prompt}</h1>
+    <p className="ar-build">{q.prefix && <span className="ar-build-prefix">{q.prefix} </span>}
+      {q.words.map((_,i)=> i<shown.length
+        ? <button key={i} type="button" disabled={locked} className={`ar-chip placed ${reveal?(ok(i)?'right':'wrong'):''}`} onClick={()=>setSeq(s=>s.slice(0,i))}>{q.bank[shown[i]]}</button>
+        : <span key={i} className={`ar-slot ${i===shown.length&&!locked?'next':''}`}>{reveal ? q.words[i] : ''}</span>)}
+    </p>
+    {reveal && shown.some((_,i)=>!ok(i)) && <p className="ar-build-answer"><strong>Texto correcto:</strong> {q.prefix} {q.words.join(' ')}</p>}
+    {!locked && <>
+      <div className="ar-bank">{q.bank.map((w,i)=><button key={i} type="button" className="ar-chip" disabled={seq.includes(i)||full} onClick={()=>setSeq(s=>[...s,i])}>{w}</button>)}</div>
+      <div className="ar-actions"><small className="ar-hint">Toca las palabras en orden. Toca una ya colocada para quitarla (y las que siguen).</small><button className="primary-button" disabled={!full} onClick={send}>Enviar <Check size={17}/></button></div>
+    </>}
+  </>;
+}
+
+/** Encuentra la palabra que fue cambiada. */
+function SpotBoard({q,locked,reveal,answer,onSubmit}:BoardProps<'spot'>){
+  const picked = answer?.picked;
+  return <>
+    <h1 className="ar-prompt">{q.prompt}</h1>
+    <p className="ar-spot">{q.words.map((w,i)=>{
+      const state = reveal ? (i===q.wrong?'wrong':picked===i?'missed':'') : picked===i?'picked':'';
+      return <span key={i}><button type="button" disabled={locked} className={`ar-word ${state}`} onClick={()=>onSubmit({picked:i,correct:i===q.wrong,quality:i===q.wrong?1:0})}>{w}</button>{reveal&&i===q.wrong&&<em className="ar-original">{q.original}</em>} </span>})}
+    </p>
+    {!locked && <small className="ar-hint">Toca la palabra que no es la del texto.</small>}
+  </>;
+}
+
+/** Ordena los fragmentos del versículo. */
+function OrderBoard({q,locked,reveal,answer,onSubmit}:BoardProps<'order'>){
+  const [seq,setSeq] = useState<number[]>([]);
+  const shown = answer?.seq ?? seq;
+  const full = seq.length===q.pieces.length;
+  function send(){ const hits=seq.filter((p,i)=>p===i).length; onSubmit({ seq, correct:hits===q.pieces.length, quality:hits/q.pieces.length }) }
+  return <>
+    <h1 className="ar-prompt">{q.prompt}</h1>
+    <ol className="ar-order">{q.pieces.map((_,i)=> i<shown.length
+      ? <li key={i}><button type="button" disabled={locked} className={`ar-piece placed ${reveal?(shown[i]===i?'right':'wrong'):''}`} onClick={()=>setSeq(s=>s.slice(0,i))}>{q.pieces[shown[i]]}</button></li>
+      : <li key={i}><span className="ar-piece empty">{reveal ? q.pieces[i] : ''}</span></li>)}
+    </ol>
+    {reveal && q.pieces.some((_,i)=>shown[i]!==i) && <p className="ar-build-answer"><strong>Orden correcto:</strong> {q.pieces.map((p,i)=><span key={i}>{i+1}. {p} </span>)}</p>}
+    {!locked && <>
+      <div className="ar-bank">{q.shuffled.map(p=><button key={p} type="button" className="ar-piece" disabled={seq.includes(p)} onClick={()=>setSeq(s=>[...s,p])}>{q.pieces[p]}</button>)}</div>
+      <div className="ar-actions"><small className="ar-hint">Toca los fragmentos en orden.</small><button className="primary-button" disabled={!full} onClick={send}>Enviar <Check size={17}/></button></div>
+    </>}
   </>;
 }
 
