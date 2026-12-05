@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, Flag, Lock, Timer, X } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, Flag, Lock, RotateCw, Timer, X } from 'lucide-react';
 import { build, games, mixPool, QuestionBody, type Question, type YourAnswer } from '../Arena';
 import { record } from '../stats';
 import { Ghosts, type View } from './pixel';
@@ -159,6 +159,7 @@ export function GameShell({ make, title, modo, sala, apodo, rivals, ghosts, star
         <button className="r" {...hold('right')} aria-label="Derecha"><ArrowRight/></button><button className="d" {...hold('down')} aria-label="Abajo"><ArrowDown/></button>
       </div>}
     </div>
+    <p className="gm-rotate"><RotateCw size={15}/> Gira el teléfono en horizontal para jugar más cómodo.</p>
     <p className="gm-help">Teclado: flechas o WASD{engine.controls!=='dpad'?' · espacio para saltar':''}.</p>
   </section>;
 }
@@ -198,7 +199,7 @@ function QuizOverlay({need,reason,onAnswer,onDone}:{need:number;reason:'caught'|
       <p className="gm-quiz-rule">{reason==='gate' ? `Responde bien ${need} preguntas para abrirla.` : 'Responde bien para seguir.'} Si fallas, te toca otra.</p>
       <div className="ar-timer"><span style={{width:`${(answer?0:left/q.limit)*100}%`}} className={left<q.limit*.25&&!answer?'low':''}/></div>
       <div className="ar-qmeta"><span><game.icon size={14}/> {game.name.toUpperCase()}</span><span className="ar-seconds">{answer?'—':Math.ceil(left)} s</span></div>
-      <div key={n}><QuestionBody q={q} elapsed={elapsed} locked={!!answer} reveal={!!answer} answer={answer} onSubmit={a=>submit(a)}/></div>
+      <div key={n} className="gm-qbody"><QuestionBody q={q} elapsed={elapsed} locked={!!answer} reveal={!!answer} answer={answer} onSubmit={a=>submit(a)}/></div>
       {answer && <div className={`ar-feedback ${answer.correct?'ok':'bad'}`}>
         <div className="ar-feedback-icon">{answer.correct?<Check size={22}/>:<X size={22}/>}</div>
         <div><strong>{answer.timeout?'Se acabó el tiempo':answer.correct?'¡Correcto!':'Incorrecto'}</strong><p>{q.explain}</p></div>
