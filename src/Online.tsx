@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, ArrowRight, Check, Copy, Crown, Flag, Flame, Heart, LogIn, Play, Plus, RotateCcw, SkipForward, Trophy, Users, WifiOff, X } from 'lucide-react';
 import { award, Board, build, formats, games, mix, mixPool, multiplier, PENALTY, QuestionBody, rank, type FormatId, type GameId, type Player, type Question, type YourAnswer } from './Arena';
 import { record } from './stats';
-import { adventures, fmtTime, GameShell, makeEngine, type AdventureId } from './juegos';
+import { adventures, fmtTime, GameShell, Ghosts, LiveView, makeEngine, type AdventureId } from './juegos';
 import { formatPin, joinRoom, myId, newPin, realtimeReady } from './realtime';
 
 /* ------------------------------------------------------------------ */
@@ -12,6 +12,7 @@ import { formatPin, joinRoom, myId, newPin, realtimeReady } from './realtime';
 
 type RoomPhase = 'lobby'|'intro'|'question'|'result'|'play'|'final';
 type Modo = 'preguntas'|AdventureId;
+type PoseMsg = { id:string; sid:string; s:number[]; q:boolean };
 type ProgressMsg = { id:string; p:number; done:boolean; time?:number };
 type NetPlayer = { id:string; name:string; color:string; score:number; streak:number; lives:number; last:number|null; ok?:boolean; answered:boolean; online:boolean; progress?:number; done?:boolean; time?:number };
 type Room = { sid:string; seq:number; phase:RoomPhase; format:FormatId; plan:GameId[]; index:number; question:Question|null; players:NetPlayer[]; prevRank:Record<string,number>; hostId:string; hostName:string; hostPlays:boolean; modo:Modo; seed:number; closed?:boolean };
@@ -105,6 +106,7 @@ function HostRoom({pin,name,setup,onExit}:{pin:string;name:string;setup:Setup;on
   const qStart = useRef(0);
   const introTimer = useRef<number|undefined>(undefined);
   const [connected,setConnected] = useState(false);
+  const ghosts = useMemo(()=>new Ghosts(),[]);
 
   function commit(next:Room){ const r={...next, seq:roomRef.current.seq+1}; roomRef.current=r; setRoom(r); net.current?.send('state', r) }
   const update = (fn:(r:Room)=>Room) => commit(fn(roomRef.current));
@@ -179,7 +181,9 @@ function HostRoom({pin,name,setup,onExit}:{pin:string;name:string;setup:Setup;on
 
   useEffect(()=>{
     const n = joinRoom(pin,{id:me,name,role:'host'},{
-      onEvent:(e,p)=>{ if(e==='hello') n.send('state',roomRef.current); if(e==='answer') receiveAnswer(p as AnswerMsg); if(e==='progress') receiveProgress(p as ProgressMsg) },
+      onEvent:(e,p)=>{
+        if(e==='pos'){ const m=p as PoseMsg; if(m.sid===roomRef.current.sid && m.id!==me) ghosts.set(m.id,m.s,!!m.q); return }
+        if(e==='hello') n.send('state',roomRef.current); if(e==='answer') receiveAnswer(p as AnswerMsg); if(e==='progress') receiveProgress(p as ProgressMsg) },
       onPresence:people=>update(r=>{
         const online = new Set(people.map(p=>p.id));
         let players = r.players.map(p=>({...p, online:p.id===me || online.has(p.id)}));
@@ -211,7 +215,8 @@ function HostRoom({pin,name,setup,onExit}:{pin:string;name:string;setup:Setup;on
   },[]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const canStart = room.players.length>=minPlayers(room.format) && (room.format!=='duelo' || room.players.length===2);
-  return <RoomView room={room} me={me} pin={pin} isHost connected={connected}
+  return <RoomView room={room} me={me} pin={pin} isHost connected={connected} ghosts={ghosts}
+    onPose={(s,q)=>net.current?.send('pos',{id:me,sid:roomRef.current.sid,s,q} satisfies PoseMsg)}
     onAnswer={a=>receiveAnswer(a)} onProgress={receiveProgress} onEnd={endRace} onStart={canStart?()=>(room.modo==='preguntas'?goIntro(0):startRace()):undefined} onSkip={closeQuestion} onNext={next} onRematch={rematch} onExit={close}/>;
 }
 
@@ -225,10 +230,12 @@ function PlayerRoom({pin,name,onExit,onRetry}:{pin:string;name:string;onExit:()=
   const hostSeen = useRef(false);
   const net = useRef<ReturnType<typeof joinRoom>|null>(null);
   const last = useRef({sid:'',seq:-1});
+  const ghosts = useMemo(()=>new Ghosts(),[]);
 
   useEffect(()=>{
     const n = joinRoom(pin,{id:me,name,role:'player'},{
       onEvent:(e,p)=>{
+        if(e==='pos'){ const m=p as PoseMsg; if(m.sid===last.current.sid && m.id!==me) ghosts.set(m.id,m.s,!!m.q); return }
         if(e!=='state') return;
         const r = p as Room;
         if(r.sid===last.current.sid && r.seq<=last.current.seq && !r.closed) return;
@@ -253,7 +260,8 @@ function PlayerRoom({pin,name,onExit,onRetry}:{pin:string;name:string;onExit:()=
   if(!room) return missing
     ? <Notice icon={<WifiOff size={26}/>} title={`No encontramos la sala ${formatPin(pin)}`} text="Revisa el PIN o pide al anfitrión que confirme que la sala sigue abierta. Seguimos intentando conectar…" onExit={onExit} onRetry={onRetry}/>
     : <Notice icon={<span className="ar-dots"><i/><i/><i/></span>} title="Conectando a la sala…" text={`PIN ${formatPin(pin)}`} onExit={onExit}/>;
-  return <RoomView room={room} me={me} pin={pin} isHost={false} connected={hostHere}
+  return <RoomView room={room} me={me} pin={pin} isHost={false} connected={hostHere} ghosts={ghosts}
+    onPose={(s,q)=>net.current?.send('pos',{id:me,sid:room.sid,s,q} satisfies PoseMsg)}
     onAnswer={a=>net.current?.send('answer',a)} onProgress={m=>net.current?.send('progress',m)} onExit={onExit}/>;
 }
 
@@ -265,10 +273,10 @@ function Notice({icon,title,text,onExit,onRetry}:{icon:ReactNode;title:string;te
 
 /* ------------------------------- Vista ------------------------------ */
 
-type ViewProps = { room:Room; me:string; pin:string; isHost:boolean; connected:boolean; onAnswer:(a:AnswerMsg)=>void; onProgress:(m:ProgressMsg)=>void; onEnd?:()=>void; onExit:()=>void;
+type ViewProps = { room:Room; me:string; pin:string; isHost:boolean; connected:boolean; ghosts:Ghosts; onPose:(s:number[],q:boolean)=>void; onAnswer:(a:AnswerMsg)=>void; onProgress:(m:ProgressMsg)=>void; onEnd?:()=>void; onExit:()=>void;
   onStart?:()=>void; onSkip?:()=>void; onNext?:()=>void; onRematch?:()=>void };
 
-function RoomView({room,me,pin,isHost,connected,onAnswer,onProgress,onEnd,onExit,onStart,onSkip,onNext,onRematch}:ViewProps){
+function RoomView({room,me,pin,isHost,connected,ghosts,onPose,onAnswer,onProgress,onEnd,onExit,onStart,onSkip,onNext,onRematch}:ViewProps){
   const players = asPlayers(room.players,me);
   const mine = room.players.find(p=>p.id===me);
   const canPlay = !!mine && alive(room,mine);
@@ -280,6 +288,8 @@ function RoomView({room,me,pin,isHost,connected,onAnswer,onProgress,onEnd,onExit
   const elapsed = Math.max(0,(now-localStart)/1000);
 
   useEffect(()=>{ const t=setInterval(()=>setNow(Date.now()),100); return ()=>clearInterval(t) },[]);
+  // Carrera nueva: se olvidan las posiciones de la anterior
+  useEffect(()=>{ ghosts.clear() },[room.sid,ghosts]);
   // El reloj de cada jugador arranca cuando le llega la pregunta: la latencia no le resta tiempo
   useEffect(()=>{ if(room.phase==='question'){ setLocalStart(Date.now()); setNow(Date.now()) } },[room.phase,room.index,room.sid]);
 
@@ -296,7 +306,7 @@ function RoomView({room,me,pin,isHost,connected,onAnswer,onProgress,onEnd,onExit
   const bar = <div className="ar-matchbar">
     <button className="exit-button" onClick={()=>{ if(!isHost || room.phase==='lobby' || room.phase==='final' || confirm('¿Cerrar la sala para todos?')) onExit() }}><ArrowLeft size={17}/> {isHost?'Cerrar sala':'Salir'}</button>
     <span className="ar-pin">SALA <strong>{formatPin(pin)}</strong></span>
-    {room.phase!=='lobby' && room.phase!=='final' && <span className="ar-count">{room.index+1} / {room.plan.length}</span>}
+    {room.phase!=='lobby' && room.phase!=='final' && room.phase!=='play' && <span className="ar-count">{room.index+1} / {room.plan.length}</span>}
     {mine && room.phase!=='lobby' && <span className="ar-you-score"><Trophy size={15}/> {mine.score.toLocaleString('es')}</span>}
     {mine && room.format==='eliminacion' && room.phase!=='lobby' && <span className="ar-lives" aria-label={`${mine.lives} vidas`}>{[0,1,2].map(i=><Heart key={i} size={16} className={i<mine.lives?'on':''}/>)}</span>}
     {mine && mine.streak>=2 && <span className="ar-streak"><Flame size={15}/> {mine.streak} {multiplier(mine.streak+1)>1 && <em>×{multiplier(mine.streak+1)}</em>}</span>}
@@ -309,17 +319,18 @@ function RoomView({room,me,pin,isHost,connected,onAnswer,onProgress,onEnd,onExit
     const adv = adventures.find(a=>a.id===room.modo)!;
     const rivals = room.players.map(p=>({ id:p.id, name:p.name, color:p.color, progress:p.progress??0, done:!!p.done, time:p.time, you:p.id===me }));
     const hostBar = isHost && <div className="ol-race-host"><span>Carrera en curso · {room.players.filter(p=>p.done).length} de {room.players.length} llegaron</span><button className="secondary-button" onClick={onEnd}><Flag size={15}/> Terminar carrera</button></div>;
-    if(mine) return <>{hostBar}<GameShell key={room.sid} title={adv.name} modo={room.modo} sala={pin} apodo={mine.name} rivals={rivals}
+    if(mine) return <>{hostBar}<GameShell key={room.sid} title={adv.name} modo={room.modo} sala={pin} apodo={mine.name} rivals={rivals} ghosts={ghosts} onPose={onPose}
       make={()=>makeEngine(room.modo as AdventureId, room.seed)}
       onProgress={(p)=>onProgress({id:me,p,done:false})} onFinish={r=>onProgress({id:me,p:1,done:true,time:r.seconds})}
       onExit={()=>{ if(!isHost || confirm('¿Cerrar la sala para todos?')) onExit() }}/></>;
-    return <section className="ar-match">{bar}{hostBar}<div className="ol-race">
-      <h1>{adv.name}</h1><p>{adv.desc}</p>
+    return <section className="ar-match">{bar}{hostBar}<div className="ol-race ol-race-live">
+      <LiveView key={room.sid} make={()=>makeEngine(room.modo as AdventureId, room.seed)} ghosts={ghosts} rivals={rivals}/>
+      <div className="ol-race-board"><h1>{adv.name}</h1><p>{adv.desc}</p>
       {[...rivals].sort((a,b)=>(+b.done)-(+a.done) || (a.done&&b.done ? (a.time??0)-(b.time??0) : b.progress-a.progress)).map((r,i)=><div key={r.id} className="ol-race-row">
         <span className="gm-pos">{i+1}</span><span className="ar-avatar" style={{background:r.color}}>{r.name[0]?.toUpperCase()}</span><strong>{r.name}</strong>
         <div className="gm-track big"><span style={{width:`${Math.round(r.progress*100)}%`,background:r.color}}/></div>
         <b>{r.done ? fmtTime(r.time??0) : `${Math.round(r.progress*100)}%`}</b></div>)}
-    </div></section>;
+    </div></div></section>;
   }
   if(!q) return null;
 
